@@ -373,6 +373,14 @@
       <button class="send-btn" id="sTxt" onclick="sendTxt()">
         <div class="spinner"></div><span class="btn-txt">Send to PC</span>
       </button>
+
+      <!-- Received from Laptop Section -->
+      <div id="pcReceivedWrap" style="display:none; margin: 24px 16px 0;">
+        <div style="font-family:'Outfit',sans-serif; font-size:15px; font-weight:600; color:#c4b5fd; margin-bottom:12px; display:flex; align-items:center; gap:8px;">
+          <span>💻</span> <span>Received from Laptop</span>
+        </div>
+        <div id="pcReceivedList" style="display:flex; flex-direction:column; gap:10px;"></div>
+      </div>
     </div>
 
     <!-- FILES -->
@@ -397,6 +405,14 @@
       <button class="send-btn" id="sFiles" onclick="sendFls()" disabled>
         <div class="spinner"></div><span class="btn-txt">Send Files</span>
       </button>
+
+      <!-- Received Files from Laptop Section -->
+      <div id="pcFilesWrap" style="display:none; margin: 24px 16px 0;">
+        <div style="font-family:'Outfit',sans-serif; font-size:15px; font-weight:600; color:#c4b5fd; margin-bottom:12px; display:flex; align-items:center; gap:8px;">
+          <span>💻</span> <span>Received from Laptop</span>
+        </div>
+        <div id="pcFilesList" style="display:flex; flex-direction:column; gap:10px;"></div>
+      </div>
     </div>
 
     <!-- QUICK -->
@@ -429,8 +445,33 @@
 
   <script>
     let ws, queue = [];
+    const processedItemIds = new Set();
 
-    // WS & Init
+    // ── Fetch Pending Items Sent While Disconnected ──
+    async function fetchPendingFromPc() {
+      try {
+        const r = await fetch('/api/pending-for-phone');
+        const data = await r.json();
+        if (data.items && data.items.length) {
+          // Process in chronological order (oldest to newest)
+          data.items.slice().reverse().forEach(item => {
+            if (item.type === 'pc_text' && !processedItemIds.has(item.entry.id)) {
+              processedItemIds.add(item.entry.id);
+              showTextToast(item.entry);
+            } else if (item.type === 'pc_files') {
+              const batchId = item.files.map(f=>f.name).join(',');
+              if (!processedItemIds.has(batchId)) {
+                processedItemIds.add(batchId);
+                item.files.forEach(showDownloadToast);
+              }
+            }
+          });
+        }
+      } catch(e){}
+    }
+    fetchPendingFromPc();
+
+    // ── WebSocket Connection ──
     function initWS() {
       ws = new WebSocket(`ws://${location.host}`);
       const dot = document.getElementById('statusDot');
@@ -438,18 +479,44 @@
         dot.style.background = '#10b981';
         dot.style.boxShadow = '0 0 12px #10b981';
         try { ws.send(JSON.stringify({ type: 'identify', role: 'phone' })); } catch(e){}
+        toast('Connected to Laptop! 🟢', 'success');
+        fetchPendingFromPc();
       };
-      ws.onclose = () => { dot.style.background = '#ef4444'; dot.style.boxShadow = '0 0 12px #ef4444'; setTimeout(initWS, 3000); };
+      ws.onclose = () => {
+        dot.style.background = '#ef4444';
+        dot.style.boxShadow = '0 0 12px #ef4444';
+        setTimeout(initWS, 3000);
+      };
       ws.onerror = ws.onclose;
       ws.onmessage = (msg) => {
         try {
           const data = JSON.parse(msg.data);
-          if (data.type === 'pc_files') {
-            if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-            data.files.forEach(showDownloadToast);
+          if (data.type === 'sync_pending' && data.items) {
+            data.items.slice().reverse().forEach(item => {
+              if (item.type === 'pc_text' && !processedItemIds.has(item.entry.id)) {
+                processedItemIds.add(item.entry.id);
+                showTextToast(item.entry);
+              } else if (item.type === 'pc_files') {
+                const batchId = item.files.map(f=>f.name).join(',');
+                if (!processedItemIds.has(batchId)) {
+                  processedItemIds.add(batchId);
+                  item.files.forEach(showDownloadToast);
+                }
+              }
+            });
+          } else if (data.type === 'pc_files') {
+            const batchId = data.files.map(f=>f.name).join(',');
+            if (!processedItemIds.has(batchId)) {
+              processedItemIds.add(batchId);
+              if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+              data.files.forEach(showDownloadToast);
+            }
           } else if (data.type === 'pc_text') {
-            if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
-            showTextToast(data.entry);
+            if (!processedItemIds.has(data.entry.id)) {
+              processedItemIds.add(data.entry.id);
+              if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+              showTextToast(data.entry);
+            }
           }
         } catch(e){}
       };
@@ -595,13 +662,38 @@
     }
 
     function showDownloadToast(f) {
+      const isImg = /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(f.original);
+      const sizeText = f.size < 1048576 ? (f.size/1024).toFixed(1) + ' KB' : (f.size/1048576).toFixed(1) + ' MB';
+
+      // 1. Add persistent card to Files tab
+      const filesWrap = document.getElementById('pcFilesWrap');
+      const filesList = document.getElementById('pcFilesList');
+      if (filesWrap && filesList) {
+        filesWrap.style.display = 'block';
+        const pCard = document.createElement('div');
+        pCard.className = 'card';
+        pCard.style.margin = '0 0 10px';
+        pCard.innerHTML = `
+          <div class="card-body" style="padding:16px;">
+            <div style="display:flex; align-items:center; gap:12px; margin-bottom:8px;">
+              <span style="font-size:22px">${isImg ? '🖼️' : '📥'}</span>
+              <div style="flex:1; min-width:0;">
+                <div style="font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${f.original}</div>
+                <div style="font-size:12px; color:var(--muted);">${sizeText}</div>
+              </div>
+            </div>
+            ${isImg ? `<div style="text-align:center; margin-bottom:10px;"><img src="${f.url}" style="max-height:120px; max-width:100%; border-radius:8px; object-fit:cover; border:1px solid var(--border);"></div>` : ''}
+            <a href="${f.url}" download="${f.original}" target="_blank" style="display:block; text-align:center; background:var(--surface); border:1px solid var(--border); color:#fff; text-decoration:none; padding:10px; border-radius:10px; font-weight:600; font-size:13px;">Save / Download</a>
+          </div>
+        `;
+        filesList.prepend(pCard);
+      }
+
+      // 2. Pop up Toast
       const el = document.createElement('div');
       el.className = `toast`;
       el.style.flexDirection = 'column';
       el.style.alignItems = 'stretch';
-      
-      const isImg = /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(f.original);
-      const sizeText = f.size < 1048576 ? (f.size/1024).toFixed(1) + ' KB' : (f.size/1048576).toFixed(1) + ' MB';
       
       el.innerHTML = `
         <div style="display:flex; align-items:center; gap:12px; margin-bottom: 8px;">
@@ -625,17 +717,53 @@
     }
 
     function showTextToast(entry) {
-      const el = document.createElement('div');
-      el.className = `toast`;
-      el.style.flexDirection = 'column';
-      el.style.alignItems = 'stretch';
-      
       const isUrl = /^https?:\/\//i.test(entry.text.trim());
       const escapedText = entry.text
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+
+      // 1. Add persistent card to Text tab
+      const recWrap = document.getElementById('pcReceivedWrap');
+      const recList = document.getElementById('pcReceivedList');
+      if (recWrap && recList) {
+        recWrap.style.display = 'block';
+        const pCard = document.createElement('div');
+        pCard.className = 'card';
+        pCard.style.margin = '0 0 10px';
+        pCard.innerHTML = `
+          <div class="card-body" style="padding:16px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+              <span style="font-size:12px; color:var(--muted); font-weight:500;">Laptop • ${new Date(entry.time).toLocaleTimeString()}</span>
+              <button onclick="this.closest('.card').remove()" style="background:none; border:none; color:var(--muted); font-size:14px; cursor:pointer;">✕</button>
+            </div>
+            <div style="font-size:14px; line-height:1.4; word-break:break-word; margin-bottom:12px; font-family:monospace; color:#f1f5f9; user-select:all;">
+              ${escapedText}
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="phone-copy-btn" style="flex:1; background:var(--surface); border:1px solid var(--border); color:#fff; padding:8px 12px; border-radius:8px; font-weight:600; font-size:12px; cursor:pointer;">📋 Copy</button>
+              ${isUrl ? `<a href="${entry.text.trim()}" target="_blank" rel="noopener noreferrer" style="background:rgba(139,92,246,0.15); border:1px solid rgba(139,92,246,0.3); color:#c4b5fd; text-decoration:none; padding:8px 12px; border-radius:8px; font-weight:600; font-size:12px; display:flex; align-items:center;">🔗 Open</a>` : ''}
+            </div>
+          </div>
+        `;
+        pCard.querySelector('.phone-copy-btn').onclick = async function() {
+          try {
+            await navigator.clipboard.writeText(entry.text);
+            this.textContent = '✅ Copied!';
+            setTimeout(() => this.textContent = '📋 Copy', 2000);
+          } catch {
+            toast('Tap & hold text to copy', 'info');
+          }
+        };
+        recList.prepend(pCard);
+      }
+
+      // 2. Pop up Toast
+      const el = document.createElement('div');
+      el.className = `toast`;
+      el.style.flexDirection = 'column';
+      el.style.alignItems = 'stretch';
       
       el.innerHTML = `
         <div style="display:flex; align-items:center; gap:12px; margin-bottom: 8px;">

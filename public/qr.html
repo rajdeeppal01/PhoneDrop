@@ -688,6 +688,12 @@
         </div>
       </div>
 
+      <!-- Live Connection Alert Banner -->
+      <div id="hubStatusBanner" style="display:flex; align-items:center; gap:10px; padding:10px 14px; border-radius:12px; font-size:13px; font-weight:500; font-family:'Inter',sans-serif; background:rgba(234, 179, 8, 0.1); border:1px solid rgba(234, 179, 8, 0.25); color:#fde047; transition:all 0.3s ease;">
+        <span id="hubStatusIcon" style="font-size:16px">⚠️</span>
+        <span id="hubStatusText">Phone not connected. Open Camera on your phone and scan the QR code on the right.</span>
+      </div>
+
       <!-- Mode Tabs -->
       <div class="tabs-nav">
         <button class="tab-btn active" id="tabTextBtn" onclick="switchTab('text')">
@@ -829,15 +835,42 @@
     }
     initWS();
 
+    let currentPhoneCount = 0;
+
     function updatePhoneStatus(count) {
+      currentPhoneCount = count;
       const badge = document.getElementById('phoneStatusBadge');
       const text = document.getElementById('phoneStatusText');
+      const hubBanner = document.getElementById('hubStatusBanner');
+      const hubIcon = document.getElementById('hubStatusIcon');
+      const hubText = document.getElementById('hubStatusText');
+      const sendTxtLabel = document.querySelector('#sendTextBtn .btn-label');
+      const sendFlsLabel = document.querySelector('#sendFilesBtn .btn-label');
+
       if (count > 0) {
         badge.classList.add('connected');
         text.textContent = count === 1 ? '🟢 Phone Connected' : `🟢 ${count} Phones Connected`;
+
+        hubBanner.style.background = 'rgba(16, 185, 129, 0.12)';
+        hubBanner.style.borderColor = 'rgba(16, 185, 129, 0.3)';
+        hubBanner.style.color = '#34d399';
+        hubIcon.textContent = '🟢';
+        hubText.textContent = count === 1 ? 'Phone connected & ready to receive!' : `${count} Phones connected & ready!`;
+
+        if (sendTxtLabel) sendTxtLabel.textContent = '🚀 Send Text to Phone';
+        if (sendFlsLabel) sendFlsLabel.textContent = '🚀 Send Files to Phone';
       } else {
         badge.classList.remove('connected');
         text.textContent = '⚪ Waiting for phone...';
+
+        hubBanner.style.background = 'rgba(234, 179, 8, 0.1)';
+        hubBanner.style.borderColor = 'rgba(234, 179, 8, 0.25)';
+        hubBanner.style.color = '#fde047';
+        hubIcon.textContent = '⚠️';
+        hubText.textContent = 'Phone not connected yet. Open Camera on your phone and scan the QR code on the right.';
+
+        if (sendTxtLabel) sendTxtLabel.textContent = '📤 Send to Phone (Will Deliver Upon Scan)';
+        if (sendFlsLabel) sendFlsLabel.textContent = '📤 Send Files (Will Deliver Upon Scan)';
       }
     }
 
@@ -882,7 +915,11 @@
         });
         const res = await r.json();
         if (res.ok) {
-          toast('Text sent to phone successfully! 📱', 'success');
+          if (res.delivered) {
+            toast('Delivered to your phone! 📱', 'success');
+          } else {
+            toast('📌 Saved to queue! Scan QR on phone to receive it.', 'info');
+          }
           pcTextInput.value = '';
           pcCharCount.textContent = '0 chars';
         } else {
@@ -982,8 +1019,14 @@
         btn.classList.remove('loading');
         wrap.classList.remove('show');
         if (xhr.status === 200) {
+          let resp = {};
+          try { resp = JSON.parse(xhr.responseText); } catch(e){}
           const count = fileList.length;
-          toast(`${count} file${count > 1 ? 's' : ''} sent to phone! 📱`, 'success');
+          if (resp.delivered) {
+            toast(`${count} file${count > 1 ? 's' : ''} sent to phone! 📱`, 'success');
+          } else {
+            toast(`📌 ${count} file${count > 1 ? 's' : ''} queued! Scan QR on phone to download.`, 'info');
+          }
           selectedFiles = [];
           renderQueue();
         } else {
@@ -1064,7 +1107,13 @@
       try {
         const res = await fetch('/api/pc-to-phone', { method: 'POST', body: form });
         if (res.ok) {
-          document.getElementById('dropText').textContent = 'Sent! Check your phone 📱';
+          let resp = {};
+          try { resp = await res.json(); } catch(e){}
+          if (resp.delivered) {
+            document.getElementById('dropText').textContent = 'Sent! Check your phone 📱';
+          } else {
+            document.getElementById('dropText').textContent = 'Queued! Scan QR on phone to download 📱';
+          }
           setTimeout(() => {
             overlay.classList.remove('active');
             setTimeout(() => document.getElementById('dropText').textContent = 'Drop to send to phone', 300);

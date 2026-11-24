@@ -144,7 +144,10 @@ app.post('/api/files', upload.array('files', 50), (req, res) => {
   res.json({ ok: true, files: saved });
 });
 
-// ── API: PC to Phone (Drag on QR screen) ──────────────────────────────────────
+// ── Pending Queue for Disconnected Phones ─────────────────────────────────────
+let pendingPcItems = [];
+
+// ── API: PC to Phone (Drag or Workstation on QR screen) ───────────────────────
 app.post('/api/pc-to-phone', upload.array('files', 50), (req, res) => {
   if (!req.files || req.files.length === 0)
     return res.status(400).json({ error: 'No files received' });
@@ -153,13 +156,24 @@ app.post('/api/pc-to-phone', upload.array('files', 50), (req, res) => {
     name: f.filename,
     original: f.originalname,
     size: f.size,
-    url: `/downloads/${encodeURIComponent(f.filename)}`
+    url: `/downloads/${encodeURIComponent(f.filename)}`,
+    time: new Date().toISOString()
   }));
 
-  // Broadcast only to phones to trigger a download popup
+  // Store in pending queue (keep last 30 items)
+  pendingPcItems.unshift({ type: 'pc_files', files: saved, timestamp: Date.now() });
+  if (pendingPcItems.length > 30) pendingPcItems.pop();
+
+  // Broadcast to any active phones
   broadcast({ type: 'pc_files', files: saved });
 
-  res.json({ ok: true, files: saved });
+  console.log(`[PC ➔ PHONE FILES] ${saved.length} file(s) — Phones online: ${connectedPhones}`);
+  res.json({
+    ok: true,
+    files: saved,
+    delivered: connectedPhones > 0,
+    connectedPhones
+  });
 });
 
 // ── API: PC to Phone Text ────────────────────────────────────────────────────
@@ -175,9 +189,25 @@ app.post('/api/pc-to-phone-text', (req, res) => {
   };
 
   saveText(entry);
+  
+  // Store in pending queue (keep last 30 items)
+  pendingPcItems.unshift({ type: 'pc_text', entry, timestamp: Date.now() });
+  if (pendingPcItems.length > 30) pendingPcItems.pop();
+
   broadcast({ type: 'pc_text', entry });
-  console.log(`[PC ➔ PHONE TEXT] ${entry.time} — ${text.slice(0, 60)}`);
-  res.json({ ok: true, entry });
+  console.log(`[PC ➔ PHONE TEXT] ${entry.time} — "${text.slice(0, 60)}" (Phones online: ${connectedPhones})`);
+
+  res.json({
+    ok: true,
+    entry,
+    delivered: connectedPhones > 0,
+    connectedPhones
+  });
+});
+
+// ── API: Pending items for phone ──────────────────────────────────────────────
+app.get('/api/pending-for-phone', (req, res) => {
+  res.json({ items: pendingPcItems });
 });
 
 // ── API: Get history ──────────────────────────────────────────────────────────
@@ -223,6 +253,11 @@ wss.on('connection', ws => {
         connectedPhones++;
         console.log(`[WS] Phone connected (Active: ${connectedPhones})`);
         broadcast({ type: 'phone_status', count: connectedPhones });
+
+        // Immediately sync recent pending items to this newly connected phone
+        if (pendingPcItems.length > 0) {
+          ws.send(JSON.stringify({ type: 'sync_pending', items: pendingPcItems }));
+        }
       }
     } catch (e) {}
   });
