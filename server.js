@@ -162,6 +162,24 @@ app.post('/api/pc-to-phone', upload.array('files', 50), (req, res) => {
   res.json({ ok: true, files: saved });
 });
 
+// ── API: PC to Phone Text ────────────────────────────────────────────────────
+app.post('/api/pc-to-phone-text', (req, res) => {
+  const { text } = req.body;
+  if (!text || !text.trim()) return res.status(400).json({ error: 'Empty text' });
+
+  const entry = {
+    id: Date.now(),
+    text: text.trim(),
+    time: new Date().toISOString(),
+    from: 'pc'
+  };
+
+  saveText(entry);
+  broadcast({ type: 'pc_text', entry });
+  console.log(`[PC ➔ PHONE TEXT] ${entry.time} — ${text.slice(0, 60)}`);
+  res.json({ ok: true, entry });
+});
+
 // ── API: Get history ──────────────────────────────────────────────────────────
 app.get('/api/history', (req, res) => {
   res.json({ texts: loadTexts() });
@@ -192,9 +210,33 @@ app.get('/api/files', (req, res) => {
 });
 
 // ── WebSocket ─────────────────────────────────────────────────────────────────
+let connectedPhones = 0;
+
 wss.on('connection', ws => {
-  console.log('[WS] Phone connected');
-  ws.on('close', () => console.log('[WS] Phone disconnected'));
+  let isPhone = false;
+
+  ws.on('message', raw => {
+    try {
+      const data = JSON.parse(raw);
+      if (data.type === 'identify' && data.role === 'phone') {
+        isPhone = true;
+        connectedPhones++;
+        console.log(`[WS] Phone connected (Active: ${connectedPhones})`);
+        broadcast({ type: 'phone_status', count: connectedPhones });
+      }
+    } catch (e) {}
+  });
+
+  // Send current status immediately on connection
+  ws.send(JSON.stringify({ type: 'phone_status', count: connectedPhones }));
+
+  ws.on('close', () => {
+    if (isPhone) {
+      connectedPhones = Math.max(0, connectedPhones - 1);
+      console.log(`[WS] Phone disconnected (Active: ${connectedPhones})`);
+      broadcast({ type: 'phone_status', count: connectedPhones });
+    }
+  });
 });
 
 // ── Start ─────────────────────────────────────────────────────────────────────
