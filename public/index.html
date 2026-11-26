@@ -344,6 +344,11 @@
   <div class="noise"></div>
 
   <div class="app">
+    <!-- PC helper bar if opened on desktop -->
+    <div id="pcHelperBar" style="display:none; background:rgba(139,92,246,0.15); border:1px solid rgba(139,92,246,0.3); padding:10px 16px; margin:16px 16px 0; border-radius:12px; font-size:13px; text-align:center; color:#cbd5e1;">
+      💻 You are viewing Phone Mode on a PC. <a href="/qr.html" style="color:#c4b5fd; font-weight:600; text-decoration:underline; margin-left:4px;">Switch to Laptop Mode &amp; QR Code ➔</a>
+    </div>
+
     <div class="header">
       <div class="logo">🚀</div>
       <div class="header-text">
@@ -446,6 +451,11 @@
   <script>
     let ws, queue = [];
     const processedItemIds = new Set();
+
+    if (!/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) {
+      const hb = document.getElementById('pcHelperBar');
+      if (hb) hb.style.display = 'block';
+    }
 
     // ── Fetch Pending Items Sent While Disconnected ──
     async function fetchPendingFromPc() {

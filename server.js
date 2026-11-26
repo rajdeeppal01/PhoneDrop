@@ -83,33 +83,80 @@ const upload = multer({ storage, limits: { fileSize: 500 * 1024 * 1024 } });
 
 // ── Middleware ────────────────────────────────────────────────────────────────
 app.use(express.json());
+
+// ── Smart Device Routing for "/" ──────────────────────────────────────────────
+app.get('/', (req, res, next) => {
+  const host = req.headers.host || '';
+  const ua = req.headers['user-agent'] || '';
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const isLocal = host.startsWith('localhost') || host.startsWith('127.0.0.1');
+
+  // If accessed from localhost or any desktop/laptop browser, serve PC Command Center (qr.html)
+  if (isLocal || !isMobile) {
+    return res.sendFile(path.join(__dirname, 'public', 'qr.html'));
+  }
+  // Otherwise (phone camera scanning QR code), serve mobile phone interface (index.html)
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Explicit shortcuts
+app.get('/pc', (req, res) => res.sendFile(path.join(__dirname, 'public', 'qr.html')));
+app.get('/qr', (req, res) => res.sendFile(path.join(__dirname, 'public', 'qr.html')));
+app.get('/phone', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
 app.use(express.static(path.join(__dirname, 'public')));
 // Serve the drop directory so phones can download files
 app.use('/downloads', express.static(DROP_DIR));
+
+// Helper: check if request originated from the local PC
+function isRequestFromPc(req) {
+  const ip = req.ip || req.connection?.remoteAddress || '';
+  const host = req.headers.host || '';
+  return (
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip === '::ffff:127.0.0.1' ||
+    host.startsWith('localhost') ||
+    host.startsWith('127.0.0.1') ||
+    req.body?.from === 'pc'
+  );
+}
 
 // ── API: Send text ────────────────────────────────────────────────────────────
 app.post('/api/text', (req, res) => {
   const { text } = req.body;
   if (!text || !text.trim()) return res.status(400).json({ error: 'Empty text' });
 
+  const fromPc = isRequestFromPc(req);
   const entry = {
     id: Date.now(),
     text: text.trim(),
-    time: new Date().toISOString()
+    time: new Date().toISOString(),
+    from: fromPc ? 'pc' : 'phone'
   };
   saveText(entry);
 
-  // Windows toast notification via node-notifier
-  notifier.notify({
-    title: '📱 PhoneDrop — Text received',
-    message: text.slice(0, 100),
-    sound: true,
-    appID: 'PhoneDrop'
-  });
+  if (fromPc) {
+    // Sent from PC ➔ Deliver to Phone!
+    pendingPcItems.unshift({ type: 'pc_text', entry, timestamp: Date.now() });
+    if (pendingPcItems.length > 30) pendingPcItems.pop();
 
-  broadcast({ type: 'text', entry });
-  console.log(`[TEXT] ${entry.time} — ${text.slice(0, 60)}`);
-  res.json({ ok: true, entry });
+    broadcast({ type: 'pc_text', entry });
+    console.log(`[PC ➔ PHONE TEXT] ${entry.time} — "${text.slice(0, 60)}" (Phones online: ${connectedPhones})`);
+    res.json({ ok: true, entry, delivered: connectedPhones > 0, connectedPhones });
+  } else {
+    // Sent from Phone ➔ Deliver to PC!
+    notifier.notify({
+      title: '📱 PhoneDrop — Text received',
+      message: text.slice(0, 100),
+      sound: true,
+      appID: 'PhoneDrop'
+    });
+
+    broadcast({ type: 'text', entry });
+    console.log(`[PHONE ➔ PC TEXT] ${entry.time} — "${text.slice(0, 60)}"`);
+    res.json({ ok: true, entry });
+  }
 });
 
 // ── API: Upload files ─────────────────────────────────────────────────────────
@@ -117,31 +164,43 @@ app.post('/api/files', upload.array('files', 50), (req, res) => {
   if (!req.files || req.files.length === 0)
     return res.status(400).json({ error: 'No files received' });
 
+  const fromPc = isRequestFromPc(req);
   const saved = req.files.map(f => ({
     name: f.filename,
     original: f.originalname,
     size: f.size,
     path: f.path,
+    url: `/downloads/${encodeURIComponent(f.filename)}`,
     time: new Date().toISOString()
   }));
 
-  saved.forEach(f => {
-    console.log(`[FILE] ${f.time} — ${f.original} → ${f.name}`);
-  });
+  if (fromPc) {
+    // Uploaded from PC ➔ Queue and send to Phone!
+    pendingPcItems.unshift({ type: 'pc_files', files: saved, timestamp: Date.now() });
+    if (pendingPcItems.length > 30) pendingPcItems.pop();
 
-  broadcast({ type: 'files', files: saved });
+    broadcast({ type: 'pc_files', files: saved });
+    console.log(`[PC ➔ PHONE FILES] ${saved.length} file(s) (Phones online: ${connectedPhones})`);
+    res.json({ ok: true, files: saved, delivered: connectedPhones > 0, connectedPhones });
+  } else {
+    // Uploaded from Phone ➔ Save to PC!
+    saved.forEach(f => {
+      console.log(`[FILE] ${f.time} — ${f.original} → ${f.name}`);
+    });
 
-  // Windows toast via node-notifier
-  const count = saved.length;
-  const label = count === 1 ? `"${saved[0].original}"` : `${count} files`;
-  notifier.notify({
-    title: '📁 PhoneDrop — File received',
-    message: `${label} saved to PhoneDrop`,
-    sound: true,
-    appID: 'PhoneDrop'
-  });
+    broadcast({ type: 'files', files: saved });
 
-  res.json({ ok: true, files: saved });
+    const count = saved.length;
+    const label = count === 1 ? `"${saved[0].original}"` : `${count} files`;
+    notifier.notify({
+      title: '📁 PhoneDrop — File received',
+      message: `${label} saved to PhoneDrop`,
+      sound: true,
+      appID: 'PhoneDrop'
+    });
+
+    res.json({ ok: true, files: saved });
+  }
 });
 
 // ── Pending Queue for Disconnected Phones ─────────────────────────────────────
